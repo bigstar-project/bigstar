@@ -237,6 +237,17 @@ fn create_feedback_archive_at(
         &mut included_files,
     )?;
 
+    // Kept independently of process stdout and the optional full diagnostics.
+    add_sanitized_text_file(
+        &mut zip,
+        zip_options,
+        &log_dir.join("bridge-network.jsonl"),
+        "bridge-network.tail.txt",
+        256 * 1024,
+        &sensitive_values,
+        &mut included_files,
+    )?;
+
     if options.include_performance {
         add_performance_log(
             &mut zip,

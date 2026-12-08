@@ -156,6 +156,16 @@ export const wsClientMessageSchema = z.discriminatedUnion('type', [
 
 export const wsServerMessageSchema = z.discriminatedUnion('type', [
   z.object({
+    type: z.literal('signal-diagnostic'),
+    serverUnixMs: z.number().int(),
+    roomTrace: z.string(),
+    from: roleSchema,
+    kind: z.enum(['offer', 'answer', 'restart']),
+    receivedId: z.number().int().nullable(),
+    currentId: z.number().int().nullable(),
+    outcome: z.string(),
+  }),
+  z.object({
     type: z.literal('hello'),
     role: roleSchema,
     session: z.string(),
@@ -163,6 +173,8 @@ export const wsServerMessageSchema = z.discriminatedUnion('type', [
     iceServers: z.array(z.string()),
     settings: gameSettingsSchema.optional(),
     recoveryVersion: z.literal(1).optional(),
+    diagnosticsVersion: z.literal(1).optional(),
+    roomTrace: z.string().optional(),
   }),
   z.object({
     type: z.literal('ready-for-offer'),
@@ -176,6 +188,8 @@ export const wsServerMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('peer-left'),
+    closeCode: z.number().int().optional(),
+    wasClean: z.boolean().optional(),
     role: roleSchema,
     peerCount: z.number().int(),
   }),

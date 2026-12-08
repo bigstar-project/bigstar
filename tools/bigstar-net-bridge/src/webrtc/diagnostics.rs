@@ -1,6 +1,7 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde_json::json;
@@ -16,7 +17,62 @@ pub(super) struct PacketStats {
     pub(super) dropped_no_local_target: u64,
 }
 
+// Independent of verbose logging: this stream is included in the default crash ZIP.
+#[derive(Clone)]
+pub(super) struct NetworkTrace {
+    file: Option<Arc<Mutex<fs::File>>>,
+    role: String,
+    pub(super) connection_id: Option<u64>,
+    pub(super) room_trace: Option<String>,
+}
+
+impl NetworkTrace {
+    fn new(status_file: Option<&std::path::Path>, role: String) -> Self {
+        let file = status_file
+            .and_then(|path| {
+                let path = path.with_file_name("bridge-network.jsonl");
+                fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(path)
+                    .map_err(|error| {
+                        eprintln!("bigstar-net-bridge: network log unavailable: {error}")
+                    })
+                    .ok()
+            })
+            .map(|file| Arc::new(Mutex::new(file)));
+        Self {
+            file,
+            role,
+            connection_id: None,
+            room_trace: None,
+        }
+    }
+
+    pub(super) fn event(&self, name: &str, mut fields: serde_json::Value) {
+        fields["tUnixMs"] = json!(super::unix_ms());
+        fields["event"] = json!(name);
+        fields["role"] = json!(self.role);
+        if let Some(id) = self.connection_id {
+            fields["connectionId"] = json!(id);
+        }
+        if let Some(room) = &self.room_trace {
+            fields["roomTrace"] = json!(room);
+        }
+        if let Some(file) = &self.file {
+            let line = format!("{fields}\n");
+            if let Ok(mut writer) = file.lock() {
+                if writer.write_all(line.as_bytes()).is_ok() {
+                    return;
+                }
+            }
+        }
+        println!("bigstar-net-bridge network: {fields}");
+    }
+}
+
 pub(super) struct DiagnosticsReporter {
+    pub(super) trace: NetworkTrace,
     status_file: Option<PathBuf>,
     role: String,
     phase: String,
@@ -41,9 +97,11 @@ pub(super) struct DiagnosticsReporter {
 
 impl DiagnosticsReporter {
     pub(super) fn new(status_file: Option<PathBuf>, role: impl Into<String>) -> Self {
+        let role = role.into();
         let reporter = Self {
+            trace: NetworkTrace::new(status_file.as_deref(), role.clone()),
             status_file,
-            role: role.into(),
+            role,
             phase: "starting".to_owned(),
             signal_url: None,
             session: None,
@@ -68,6 +126,7 @@ impl DiagnosticsReporter {
     }
 
     pub(super) fn set_phase(&mut self, phase: &str) {
+        self.trace.event("phase", json!({"phase": phase}));
         self.phase = phase.to_owned();
         println!("bigstar-net-bridge diagnostics: phase={phase}");
         self.persist();
@@ -110,7 +169,15 @@ impl DiagnosticsReporter {
 
     pub(super) fn observe_event(&mut self, event: &datachannel_wrapper::PeerConnectionEvent) {
         use datachannel_wrapper::PeerConnectionEvent;
-        println!("bigstar-net-bridge webrtc: event {:?}", event);
+        // SDP contains ICE credentials. Only the description type belongs in process logs.
+        if let PeerConnectionEvent::SessionDescription(description) = event {
+            println!(
+                "bigstar-net-bridge webrtc: local SDP {:?}",
+                description.sdp_type
+            );
+        } else {
+            println!("bigstar-net-bridge webrtc: event {:?}", event);
+        }
         match event {
             PeerConnectionEvent::IceCandidate(candidate) => {
                 println!(
@@ -132,6 +199,15 @@ impl DiagnosticsReporter {
             }
             PeerConnectionEvent::SessionDescription(_)
             | PeerConnectionEvent::SignalingStateChange(_) => {}
+        }
+        if matches!(
+            event,
+            PeerConnectionEvent::IceStateChange(_) | PeerConnectionEvent::ConnectionStateChange(_)
+        ) {
+            self.trace.event(
+                "transport-state",
+                json!({"ice": self.ice_state, "peer": self.connection_state}),
+            );
         }
         self.persist();
     }
@@ -218,6 +294,16 @@ impl DiagnosticsReporter {
         self.last_error = Some(error.to_string());
         eprintln!("bigstar-net-bridge diagnostics: failed: {error}");
         self.persist();
+    }
+
+    pub(super) fn trace_transport(&self, event: &str, mut fields: serde_json::Value) {
+        fields["appToRtcSent"] = json!(self.stats.app_to_webrtc_packets);
+        fields["rtcToAppSent"] = json!(self.stats.webrtc_to_app_packets);
+        fields["noLocalTargetDrops"] = json!(self.stats.dropped_no_local_target);
+        fields["route"] = json!(self.selected_route);
+        fields["ice"] = json!(self.ice_state);
+        fields["peer"] = json!(self.connection_state);
+        self.trace.event(event, fields);
     }
 
     pub(super) fn begin_recovery(&mut self) {

@@ -30,6 +30,7 @@ type Attachment = {
   joinedAt: number;
   legacy: boolean;
   recovery: boolean;
+  diagnostics: boolean;
 };
 
 type HostEventsAttachment = {
@@ -70,6 +71,7 @@ const attachmentSchema = z.object({
   joinedAt: z.number(),
   legacy: z.boolean(),
   recovery: z.boolean().default(false),
+  diagnostics: z.boolean().default(false),
 });
 
 const hostEventsAttachmentSchema = z.object({
@@ -269,6 +271,7 @@ export class SignalingRoom
       joinedAt: Date.now(),
       legacy,
       recovery,
+      diagnostics: recovery && url.searchParams.get('diagnostics') === '1',
     } satisfies Attachment);
 
     const sockets = this.ctx.getWebSockets();
@@ -286,6 +289,12 @@ export class SignalingRoom
       iceServers: parseIceServers(this.env.DEFAULT_ICE_SERVERS),
       settings: room?.settings,
       recoveryVersion: 1,
+      ...(url.searchParams.get('diagnostics') === '1'
+        ? {
+            diagnosticsVersion: 1,
+            roomTrace: this.ctx.id.toString().slice(0, 16),
+          }
+        : {}),
     });
     this.broadcast(
       {
@@ -330,6 +339,11 @@ export class SignalingRoom
     }
     const parsed = wsClientMessageSchema.safeParse(rawMessage);
     if (!parsed.success) {
+      console.log('signaling invalid message', {
+        roomTrace: this.ctx.id.toString().slice(0, 16),
+        from: attachment.role,
+        reason: 'schema',
+      });
       send(ws, { type: 'error', error: 'unsupported message' });
       return;
     }
@@ -338,8 +352,38 @@ export class SignalingRoom
       return;
     }
 
+    const signal = parsed.data;
+    const decision = (current: number | undefined, outcome: string) => {
+      if (signal.type !== 'sdp' && signal.type !== 'restart') return;
+      const receipt = {
+        type: 'signal-diagnostic' as const,
+        serverUnixMs: Date.now(),
+        roomTrace: this.ctx.id.toString().slice(0, 16),
+        from: attachment.role,
+        kind: signal.type === 'sdp' ? signal.sdpType : signal.type,
+        receivedId: signal.connectionId ?? null,
+        currentId: current ?? null,
+        outcome,
+      };
+      console.log('signaling decision', receipt);
+      for (const peer of this.ctx.getWebSockets()) {
+        if (!getAttachment(peer)?.diagnostics) continue;
+        try {
+          send(peer, receipt);
+        } catch {
+          // A closing diagnostic subscriber must not affect the relay.
+          console.log('signaling diagnostic unavailable', {
+            roomTrace: receipt.roomTrace,
+          });
+        }
+      }
+    };
+
     if (parsed.data.type === 'restart') {
-      if (!attachment.recovery) return;
+      if (!attachment.recovery) {
+        decision(undefined, 'recovery-disabled');
+        return;
+      }
       const current =
         (await this.ctx.storage.get<number>(CONNECTION_ID_KEY)) ?? 0;
       if (
@@ -347,23 +391,38 @@ export class SignalingRoom
         this.getSocketByRole('offer') &&
         this.getSocketByRole('answer')
       ) {
-        await this.startConnection(parsed.data.connectionId);
+        decision(
+          await this.startConnection(parsed.data.connectionId),
+          'restart-ready',
+        );
       } else if (parsed.data.connectionId < current) {
         send(ws, {
           type: 'ready-for-offer',
           peerCount: 2,
           connectionId: current,
         });
+        decision(current, 'already-restarted');
+      } else {
+        decision(
+          current,
+          parsed.data.connectionId > current
+            ? 'future-generation'
+            : 'peer-absent',
+        );
       }
       return;
     }
+    let current: number | undefined;
     if (parsed.data.type === 'sdp' && attachment.recovery) {
-      const current = await this.ctx.storage.get<number>(CONNECTION_ID_KEY);
-      if (
-        parsed.data.connectionId !== current ||
-        parsed.data.sdpType !== attachment.role
-      )
+      current = await this.ctx.storage.get<number>(CONNECTION_ID_KEY);
+      if (parsed.data.connectionId !== current) {
+        decision(current, 'generation-mismatch');
         return;
+      }
+      if (parsed.data.sdpType !== attachment.role) {
+        decision(current, 'role-mismatch');
+        return;
+      }
     }
 
     const targetRole = peerRole(attachment.role);
@@ -374,6 +433,7 @@ export class SignalingRoom
     const target = this.getSocketByRole(targetRole);
     if (target === null) {
       await this.queueSignal(targetRole, relay);
+      decision(current, 'queued');
       console.log('signaling queued relay', {
         session: attachment.session,
         from: attachment.role,
@@ -382,22 +442,36 @@ export class SignalingRoom
       });
       return;
     }
+    try {
+      send(target, relay);
+    } catch (error) {
+      decision(current, 'send-error');
+      throw error;
+    }
+    decision(current, 'relayed');
     console.log('signaling relay', {
       session: attachment.session,
       from: attachment.role,
       to: targetRole,
       type: parsed.data.type,
     });
-    send(target, relay);
   }
 
-  async webSocketClose(ws: WebSocket) {
+  async webSocketClose(
+    ws: WebSocket,
+    code: number,
+    _reason: string,
+    wasClean: boolean,
+  ) {
     const attachment = getAttachment(ws);
     if (attachment === null) {
       return;
     }
     const count = peerCount(this.ctx.getWebSockets());
     console.log('signaling close', {
+      closeCode: code,
+      wasClean,
+      roomTrace: this.ctx.id.toString().slice(0, 16),
       session: attachment.session,
       role: attachment.role,
       peerCount: count,
@@ -405,6 +479,8 @@ export class SignalingRoom
     this.broadcast(
       {
         type: 'peer-left',
+        closeCode: code,
+        wasClean,
         role: attachment.role,
         peerCount: count,
       },
@@ -418,7 +494,7 @@ export class SignalingRoom
     }
   }
 
-  private async startConnection(expectedId?: number): Promise<void> {
+  private async startConnection(expectedId?: number): Promise<number> {
     const connectionId = await this.ctx.storage.transaction(async (storage) => {
       const current = (await storage.get<number>(CONNECTION_ID_KEY)) ?? 0;
       if (expectedId !== undefined && expectedId !== current) return current;
@@ -438,6 +514,7 @@ export class SignalingRoom
       ),
     );
     this.broadcast({ type: 'ready-for-offer', peerCount: 2, connectionId });
+    return connectionId;
   }
 
   private async fetchHostEvents(url: URL): Promise<Response> {

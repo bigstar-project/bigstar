@@ -1137,10 +1137,19 @@ fn crash_log_archive_excludes_diagnostic_events() {
     fs::create_dir_all(dir.join("screens")).expect("create screens");
     fs::write(dir.join("screens").join("frame.txt"), "screen").expect("write nested file");
 
+    // Same archive builder as the automatic Discord report, with detailed logs off.
+    let trace = "{\"event\":\"peer-timeout\",\"connectionId\":1}\n{\"event\":\"server-decision\",\"outcome\":\"generation-mismatch\"}\n";
+    fs::write(dir.join("bridge-network.jsonl"), trace).expect("write network trace");
     let archive = create_log_archive(&dir).expect("create archive");
     let file = fs::File::open(&archive).expect("open archive");
     let mut zip = zip::ZipArchive::new(file).expect("read archive");
     assert!(zip.by_name("feedback-summary.json").is_ok());
+    let mut network = String::new();
+    zip.by_name("bridge-network.tail.txt")
+        .expect("default Discord diagnostics")
+        .read_to_string(&mut network)
+        .expect("read network trace");
+    assert_eq!(network, trace);
     assert!(zip.by_name("melonds.stdout.tail.txt").is_ok());
     assert!(zip.by_name("screens/frame.txt").is_err());
     assert!(zip.by_name("melonds-events.jsonl").is_err());

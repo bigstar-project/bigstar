@@ -506,11 +506,11 @@ describe('部屋主イベント WebSocket API', () => {
 });
 
 describe('シグナリング WebSocket Durable Object', () => {
-  async function recoveryPair() {
+  async function recoveryPair(diagnostics = '') {
     const created = await createRoom();
     const joined = await reserveJoin(created.room_id);
-    const hostUrl = `${sessionUrl(created.signal_url, created.room_id, 'offer', created.host_token)}&recovery=1`;
-    const clientUrl = `${sessionUrl(joined.signal_url, joined.room_id, 'answer', joined.join_token)}&recovery=1`;
+    const hostUrl = `${sessionUrl(created.signal_url, created.room_id, 'offer', created.host_token)}&recovery=1${diagnostics}`;
+    const clientUrl = `${sessionUrl(joined.signal_url, joined.room_id, 'answer', joined.join_token)}&recovery=1${diagnostics}`;
     const host = await connectWebSocket(hostUrl);
     const client = await connectWebSocket(clientUrl);
     const ready = await waitForMessage(host, 'ready-for-offer');
@@ -526,6 +526,39 @@ describe('シグナリング WebSocket Durable Object', () => {
       id: ready.connectionId,
     };
   }
+
+  test('再接続の応答を破棄した理由と世代を双方へ通知する', async () => {
+    const pair = await recoveryPair('&diagnostics=1');
+    try {
+      for (const [kind, id, outcome] of [
+        ['answer', pair.id - 1, 'generation-mismatch'],
+        ['offer', pair.id, 'role-mismatch'],
+        ['answer', pair.id, 'relayed'],
+      ] as const) {
+        pair.client.send({
+          type: 'sdp',
+          sdpType: kind,
+          sdp: 'private-description',
+          connectionId: id,
+        });
+        for (const peer of [pair.client, pair.host]) {
+          const receipt = await waitForMessage(peer, 'signal-diagnostic');
+          expect(receipt).toMatchObject({
+            from: 'answer',
+            kind,
+            receivedId: id,
+            currentId: pair.id,
+            outcome,
+            roomTrace: expect.stringMatching(/^[0-9a-f]{16}$/),
+          });
+          expect(JSON.stringify(receipt)).not.toContain('private-description');
+        }
+      }
+    } finally {
+      pair.host.close();
+      pair.client.close();
+    }
+  });
 
   test('双方の再接続要求を同じ世代へまとめ古いSDPを中継しない', async () => {
     const pair = await recoveryPair();

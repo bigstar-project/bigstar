@@ -1172,6 +1172,16 @@ async fn run_webrtc_udp_tunnel_on_socket(
     let mut pending_local_replays: VecDeque<PendingLocalDatagram> = VecDeque::new();
     let mut heartbeat_tick = tokio::time::interval(Duration::from_millis(500));
     let mut last_peer_activity = Instant::now();
+    let mut heartbeat_tx = 0_u64;
+    let mut heartbeat_rx = 0_u64;
+    let mut local_udp_rx = 0_u64;
+    let mut rtc_data_rx = 0_u64;
+    let mut last_heartbeat_rx: Option<Instant> = None;
+    let mut last_udp_rx: Option<Instant> = None;
+    let mut last_data_rx: Option<Instant> = None;
+    let mut last_tick = start;
+    let mut max_tick_gap_ms = 0;
+    let mut last_sample = start;
     const HEARTBEAT: &[u8] = b"\0BIGSTAR-KEEPALIVE-v1\0";
 
     let initial_target = {
@@ -1209,11 +1219,45 @@ async fn run_webrtc_udp_tunnel_on_socket(
     loop {
         tokio::select! {
             _ = heartbeat_tick.tick() => {
-                if last_peer_activity.elapsed() >= Duration::from_secs(5) {
+                let now = Instant::now();
+                max_tick_gap_ms = max_tick_gap_ms.max(now.duration_since(last_tick).as_millis());
+                last_tick = now;
+                let expired = last_peer_activity.elapsed() >= Duration::from_secs(5);
+                if expired || now.duration_since(last_sample) >= Duration::from_secs(2) {
+                    let age = |time: Option<Instant>| time.map(|time| time.elapsed().as_millis());
+                    let event = if expired { "peer-timeout" } else { "traffic" };
+                    reporter.trace_transport(event, serde_json::json!({
+                        "elapsedMs": start.elapsed().as_millis(),
+                        "sampleMs": now.duration_since(last_sample).as_millis(),
+                        "maxHeartbeatTickGapMs": max_tick_gap_ms,
+                        "peerSilentMs": last_peer_activity.elapsed().as_millis(),
+                        "localUdpRx": local_udp_rx,
+                        "localUdpRxAgeMs": age(last_udp_rx),
+                        "appToRtcAgeMs": age(last_app_to_webrtc_instant),
+                        "rtcDataRx": rtc_data_rx,
+                        "rtcDataRxAgeMs": age(last_data_rx),
+                        "rtcToAppAgeMs": age(last_webrtc_to_app_instant),
+                        "heartbeatTx": heartbeat_tx,
+                        "heartbeatRx": heartbeat_rx,
+                        "heartbeatRxAgeMs": age(last_heartbeat_rx),
+                        "bufferedTxBytes": dc_tx.buffered_amount(),
+                        "queuedRxMessages": dc_rx.queued_messages(),
+                        "testTxDrops": impairment.app_to_webrtc_dropped,
+                        "testRxDrops": impairment.webrtc_to_app_dropped,
+                        "testOutage": test_outage_active(),
+                    }));
+                    last_sample = now;
+                    max_tick_gap_ms = 0;
+                }
+                if expired {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "WebRTC peer heartbeat timed out").into());
                 }
                 if test_outage_active() { continue; }
-                dc_tx.send(HEARTBEAT).await?;
+                if let Err(error) = dc_tx.send(HEARTBEAT).await {
+                    reporter.trace.event("send-error", serde_json::json!({"leg":"heartbeat","kind":format!("{:?}",error.kind())}));
+                    return Err(error.into());
+                }
+                heartbeat_tx += 1;
             }
             recv = local_socket.recv_from(&mut app_buf) => {
                 let (len, from) = match recv {
@@ -1222,8 +1266,13 @@ async fn run_webrtc_udp_tunnel_on_socket(
                         println!("bigstar-net-bridge webrtc: ignored local UDP connection reset");
                         continue;
                     }
-                    Err(err) => return Err(err.into()),
+                    Err(err) => {
+                        reporter.trace.event("local-udp-receive-error", serde_json::json!({"kind":format!("{:?}",err.kind())}));
+                        return Err(err.into());
+                    }
                 };
+                local_udp_rx += 1;
+                last_udp_rx = Some(Instant::now());
                 if test_outage_active() { continue; }
                 if !local_app_seen {
                     local_app_seen = true;
@@ -1268,6 +1317,7 @@ async fn run_webrtc_udp_tunnel_on_socket(
                         }
                     }
                     Err(err) => {
+                        reporter.trace.event("send-error", serde_json::json!({"leg":"app-to-rtc","kind":format!("{:?}",err.kind())}));
                         append_bridge_event(
                             bridge_events_path.as_ref(),
                             serde_json::json!({
@@ -1285,6 +1335,7 @@ async fn run_webrtc_udp_tunnel_on_socket(
             }
             msg = dc_rx.receive() => {
                 let Some(msg) = msg else {
+                    reporter.trace.event("data-channel-closed", serde_json::json!({}));
                     append_bridge_event(
                         bridge_events_path.as_ref(),
                         serde_json::json!({
@@ -1297,7 +1348,13 @@ async fn run_webrtc_udp_tunnel_on_socket(
                 };
                 if test_outage_active() { continue; }
                 last_peer_activity = Instant::now();
-                if msg == HEARTBEAT { continue; }
+                if msg == HEARTBEAT {
+                    heartbeat_rx += 1;
+                    last_heartbeat_rx = Some(last_peer_activity);
+                    continue;
+                }
+                rtc_data_rx += 1;
+                last_data_rx = Some(last_peer_activity);
                 let target = *local_target.lock().await;
                 let Some(target) = target else {
                     reporter.stats.dropped_no_local_target += 1;
@@ -1338,6 +1395,7 @@ async fn run_webrtc_udp_tunnel_on_socket(
                         }
                     }
                     Err(err) => {
+                        reporter.trace.event("send-error", serde_json::json!({"leg":"rtc-to-app","kind":format!("{:?}",err.kind())}));
                         append_bridge_event(
                             bridge_events_path.as_ref(),
                             serde_json::json!({

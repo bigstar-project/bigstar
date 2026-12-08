@@ -16,13 +16,7 @@ type PendingDataChannelReceiver = (
 impl PeerConnection {
     pub fn new(
         config: RtcConfig,
-    ) -> Result<
-        (
-            Self,
-            tokio::sync::mpsc::Receiver<PeerConnectionEvent>,
-        ),
-        std::io::Error,
-    > {
+    ) -> Result<(Self, tokio::sync::mpsc::Receiver<PeerConnectionEvent>), std::io::Error> {
         let (event_tx, event_rx) = tokio::sync::mpsc::channel(32);
         let (data_channel_tx, data_channel_rx) = tokio::sync::mpsc::channel(1);
         let handler = PeerConnectionHandler {
@@ -150,7 +144,9 @@ impl datachannel::PeerConnectionHandler for PeerConnectionHandler {
     fn on_description(&mut self, description: SessionDescription) {
         let _ = self
             .event_tx
-            .blocking_send(PeerConnectionEvent::SessionDescription(Box::new(description)));
+            .blocking_send(PeerConnectionEvent::SessionDescription(Box::new(
+                description,
+            )));
     }
 
     fn on_candidate(&mut self, candidate: IceCandidate) {
@@ -237,6 +233,10 @@ pub struct DataChannelSender {
 }
 
 impl DataChannelSender {
+    pub fn buffered_amount(&self) -> usize {
+        self.dc.buffered_amount()
+    }
+
     pub async fn send(&mut self, message: &[u8]) -> Result<(), std::io::Error> {
         let mut state = self.state.lock().await;
         if let Some(error) = &state.error {
@@ -263,6 +263,10 @@ pub struct DataChannelReceiver {
 }
 
 impl DataChannelReceiver {
+    pub fn queued_messages(&self) -> usize {
+        self.message_rx.len()
+    }
+
     pub async fn receive(&mut self) -> Option<Vec<u8>> {
         self.message_rx.recv().await
     }
@@ -317,8 +321,9 @@ fn datachannel_error(error: datachannel::Error) -> std::io::Error {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "buffer too small")
         }
         datachannel::Error::Unkown => std::io::Error::other("unknown"),
-        datachannel::Error::BadString(value) => {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("bad string: {value}"))
-        }
+        datachannel::Error::BadString(value) => std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("bad string: {value}"),
+        ),
     }
 }
