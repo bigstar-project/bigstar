@@ -29,7 +29,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--player" => player = args.next().ok_or("Missing player")?.parse()?,
             "--period" => period = Some(args.next().ok_or("Missing period")?.parse::<i64>()?),
             "--help" => {
-                println!("bigstar-rule-cpu [--check] [--research --player 0|1 --profile beginner|combat_v2|development --period N]");
+                println!(
+                    "bigstar-rule-cpu [--check] [--research --player 0|1 --profile {} --period N]",
+                    PROFILES.join("|")
+                );
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument: {arg}").into()),

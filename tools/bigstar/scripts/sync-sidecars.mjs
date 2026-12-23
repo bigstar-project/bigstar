@@ -92,7 +92,25 @@ copySidecar("melonDS", melonDsSource, melonDsTargets);
 
 // CPU runtime is self-contained; no user Python installation is needed.
 const cpuSource = resolve(repoRoot, "build/rule-cpu/bigstar-rule-cpu.exe");
+// A previous build passes --check even if it predates a newly selectable CPU.
+// CI already runs the same build script before staging the sidecars.
+if (process.env.CI !== "true" || !existsSync(cpuSource)) {
+  execFileSync(
+    process.platform === "win32" ? "powershell.exe" : "pwsh",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-File",
+      resolve(repoRoot, "tools/rule-cpu/build.ps1"),
+    ],
+    { cwd: repoRoot, stdio: "inherit" },
+  );
+}
 execFileSync(cpuSource, ["--check"], { stdio: "inherit", timeout: 30000 });
+execFileSync(cpuSource, ["--profile", "bowser_jr"], {
+  input: "",
+  timeout: 30000,
+});
 copySidecar("bigstar-rule-cpu", cpuSource, [
   resolve(guiDir, "src-tauri/target/release/bigstar-rule-cpu.exe"),
   resolve(guiDir, "src-tauri/binaries/bigstar-rule-cpu-x86_64-pc-windows-msvc.exe"),

@@ -23,14 +23,22 @@ class Runtime;
 
 namespace NsmbMvlNetplay::AIObservation {
 
+inline bool PlayerHasStarmanState(const GameStateModel::GameStateSample &sample,
+                                 int player) {
+  // US overlay 11: enableStarmanState (0x0212B998) sets bit 0x20 at
+  // PlayerBase+0x780; disableStarmanState (0x0212B984) clears that bit.
+  // Game::playerInventoryPowerup is the reserve slot, not active invincibility.
+  const melonDS::u32 physics = player == 0 ? sample.PlayerActor0PhysicsFlag
+                                         : sample.PlayerActor1PhysicsFlag;
+  return (physics & 0x20u) != 0;
+}
+
 constexpr bool IsVsDroppedStarActorSettings(melonDS::u32 settings) {
-  const melonDS::u32 normalized = settings & 0x7FFFFFFFu;
-  // The two-/three-star ground-pound fan uses 0x2102/0x3102 and
-  // auxiliary 0x3 actors. Verified against star loss, motion and game images.
-  return normalized == 0x00001002u || normalized == 0x00001012u ||
-         normalized == 0x00001102u || normalized == 0x00001112u ||
-         normalized == 0x00002102u || normalized == 0x00003102u ||
-         normalized == 0x00000003u;
+  // US overlay 20, 02131918: object 34 dispatches on the low nibble.
+  // Recorded drops use kinds 2 and 3. Fan size, facing and launch flags
+  // vary independently, including 0x3002 for the first of three drops.
+  const melonDS::u32 kind = settings & 0xFu;
+  return kind == 2 || kind == 3;
 }
 
 enum class LogKind : std::size_t {

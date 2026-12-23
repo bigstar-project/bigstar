@@ -17,6 +17,38 @@ fn fixture() -> Vec<Value> {
         .unwrap();
     serde_json::from_str(&s).unwrap()
 }
+
+#[test]
+fn bowser_jr_represses_run_after_one_frame_and_clears_the_plan_on_reset() {
+    use bigstar_rule_cpu::runtime::{Controller, Worker};
+    // Grassland, second player at raw frame 17655. The original stride22
+    // worker releases run for only one frame while keeping right + jump.
+    let original: Value = serde_json::from_reader(GzDecoder::new(
+        &include_bytes!("fixtures/bowser-jr-release.json.gz")[..],
+    ))
+    .unwrap();
+    let mut worker = Worker::new(Controller::new("bowser_jr", 1, 60).unwrap(), 1);
+    let mut request = original.clone();
+    for (offset, mask) in [18, 2066, 2066, 2066, 2066, 2066].into_iter().enumerate() {
+        let frame = 17655 + offset as i64;
+        request["decision"]["time"]["rawFrame"] = frame.into();
+        assert_eq!(worker.step(&request).unwrap(), (frame, mask));
+        request["previousHeld"] = mask.into();
+    }
+    assert_eq!(worker.step(&original).unwrap(), (17655, 18));
+    let mut missing = original.clone();
+    missing["decision"]["time"]["rawFrame"] = 17656.into();
+    missing["decision"]["observation"]["players"][1]["found"] = 0.into();
+    assert_eq!(worker.step(&missing).unwrap(), (17656, 0));
+    // Reactivating at a non-multiple of six must start a fresh decision.
+    let mut resumed = original;
+    resumed["decision"]["time"]["rawFrame"] = 17657.into();
+    assert_eq!(worker.step(&resumed).unwrap(), (17657, 18));
+    resumed["decision"]["time"]["rawFrame"] = 17658.into();
+    resumed["decision"]["time"]["generation"] = 1.into();
+    assert_eq!(worker.step(&resumed).unwrap(), (17658, 18));
+}
+
 #[test]
 fn packaged_protocol_replays_native_opening_and_holds_between_decisions() {
     let mut child = worker()

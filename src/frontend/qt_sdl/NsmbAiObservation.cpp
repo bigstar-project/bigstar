@@ -59,6 +59,7 @@ using GameStateReader::ObjectScanSample;
 using GameStateReader::ReadAIPlayerTileProbeSample;
 using GameStateReader::ReadObjectByBase;
 using GameStateReader::ReadPlayerCollisionMgrSample;
+using GameStateReader::ReadPlayerContactRuntimeSample;
 using GameStateReader::ReadPlayerHitboxSample;
 
 constexpr melonDS::u16 kPlayerObjectID = 0x0015;
@@ -277,15 +278,6 @@ melonDS::u32 AIVisualPowerupSourceMask(
     if (shellState != 0)
         mask |= 16;
     return mask;
-}
-
-bool AIStarInvincibleCandidate(
-    melonDS::u32 inventoryPowerup,
-    melonDS::u32 actorPowerupState,
-    melonDS::u32 actorPowerupFormState,
-    melonDS::u32 shellState)
-{
-    return inventoryPowerup == 2 && actorPowerupState == 0 && actorPowerupFormState == 0 && shellState == 0;
 }
 
 std::int64_t AIWrappedDeltaX(std::int64_t x, std::int64_t origin)
@@ -1262,7 +1254,7 @@ void WriteAIObservationV2PlayerJson(std::ostream& out, int index, const GameStat
     const melonDS::u32 damageCooldown = p0 ? sample.PlayerActor0DamageCooldown : sample.PlayerActor1DamageCooldown;
     const melonDS::u32 damageGuardFlag = p0 ? sample.PlayerActor0DamageGuardFlag : sample.PlayerActor1DamageGuardFlag;
     const melonDS::u32 damageGuardTimer = p0 ? sample.Player0DamageGuardTimer : sample.Player1DamageGuardTimer;
-    const bool starInvincible = AIStarInvincibleCandidate(inventoryPowerup, actorPowerupState, actorPowerupFormState, shellState);
+    const bool starInvincible = PlayerHasStarmanState(sample, index);
     const bool damageInvulnerable = damageGuardTimer != 0 || damageCooldown != 0 || damageGuardFlag != 0 || damagePhysicsGuard;
     const AIPlayerTileProbeSample& tileProbe = p0 ? sample.PlayerActor0TileProbe : sample.PlayerActor1TileProbe;
     const PlayerHitboxSample& hitbox = p0 ? sample.PlayerActor0Hitbox : sample.PlayerActor1Hitbox;
@@ -1664,7 +1656,7 @@ void WriteAIPlayerJson(std::ostream& out, int index, const GameStateSample& samp
     const bool damagePhysicsGuard =
         (v(sample.PlayerActor0PhysicsFlag, sample.PlayerActor1PhysicsFlag) & 0x80000000u) != 0;
     const bool starInvincibleCandidate =
-        AIStarInvincibleCandidate(inventoryPowerup, powerupState, powerupFormState, shellState);
+        PlayerHasStarmanState(sample, p0 ? 0 : 1);
     const bool damageInvulnerableCandidate =
         damageGuardTimer != 0 || damageCooldown != 0 || damageGuardFlag != 0 || damagePhysicsGuard;
     const bool invincibleCandidate =
@@ -2094,7 +2086,7 @@ bool RuntimePlayerFeature(
     const bool damagePhysicsGuard =
         (v(sample.PlayerActor0PhysicsFlag, sample.PlayerActor1PhysicsFlag) & 0x80000000u) != 0;
     const bool starInvincibleCandidate =
-        AIStarInvincibleCandidate(inventoryPowerup, powerupState, powerupFormState, shellState);
+        PlayerHasStarmanState(sample, p0 ? 0 : 1);
     const bool damageInvulnerableCandidate =
         damageGuardTimer != 0 || damageCooldown != 0 || damageGuardFlag != 0 || damagePhysicsGuard;
 
@@ -3007,7 +2999,7 @@ void AppendAICompactRuntimeScalars(
         nearestItemDx = AIWrappedDeltaX(SignedU32(nearestItem->Actor.PosX), SignedU32(selfX));
         nearestItemDy = SignedU32(nearestItem->Actor.PosY) - SignedU32(selfY);
     }
-    const bool selfStarInvincible = AIStarInvincibleCandidate(selfInventoryPowerup, selfActorPowerupState, selfActorPowerupFormState, selfShellState);
+    const bool selfStarInvincible = PlayerHasStarmanState(sample, p0 ? 0 : 1);
 
     const double legacyValues[kAICompactRuntimeLegacyScalarCount] = {
         static_cast<double>(sample.StageID),
@@ -3741,7 +3733,7 @@ void WriteAIObservationV2ScalarFeaturesJson(
         nearestItemDx = AIWrappedDeltaX(SignedU32(nearestItem->Actor.PosX), SignedU32(selfX));
         nearestItemDy = SignedU32(nearestItem->Actor.PosY) - SignedU32(selfY);
     }
-    const bool selfStarInvincible = AIStarInvincibleCandidate(selfInventoryPowerup, selfActorPowerupState, selfActorPowerupFormState, selfShellState);
+    const bool selfStarInvincible = PlayerHasStarmanState(sample, p0 ? 0 : 1);
     out << "\"stage_id\":" << sample.StageID
         << ",\"stage_group\":" << sample.StageGroup
         << ",\"self_x\":" << SignedU32(selfX)
@@ -3797,7 +3789,7 @@ void WriteAIObservationV2ScalarFeaturesJson(
         << ",\"tile_effectiveHoleRight\":" << terrainSummary.EffectiveHoleRight;
 }
 
-void WriteAIObservationV2ObjectEntityJson(std::ostream& out, const GameStateObjectScanEntry& entry, const GameStateSample& sample)
+void WriteAIObservationV2ObjectEntityJson(std::ostream& out, const GameStateObjectScanEntry& entry, const GameStateSample& sample, melonDS::NDS* nds)
 {
     const char* category = AIObjectCategory(entry.ObjectID, entry.Actor.Settings);
     const melonDS::u32 p0Visual = AIVisualPowerupKindCandidate(sample.Player0Powerup, sample.Player0InventoryPowerup, sample.PlayerActor0PowerupState, sample.PlayerActor0PowerupFormState, sample.PlayerActor0ShellState);
@@ -3842,6 +3834,50 @@ void WriteAIObservationV2ObjectEntityJson(std::ostream& out, const GameStateObje
         << ",\"kindByPlayer\":[{\"kind\":" << p0Kind.first << ",\"confidence\":" << p0Kind.second
         << "},{\"kind\":" << p1Kind.first << ",\"confidence\":" << p1Kind.second << "}]"
         << ",";
+    // US overlay 10, 0x020DFB94. A carried Koopa can wake in hand.
+    // The first counter delays the second. Settings bit 0x10 prevents
+    // both decrements. Expose raw counts only for a verified shell.
+    if (nds && entry.ObjectID == 94 && entry.Actor.KoopaBehaviorFunctionRaw == 0x020DF9F8 &&
+        entry.Actor.KoopaBehaviorStepRaw == 1 && entry.Actor.KoopaShellModeRaw == 1 &&
+        entry.Actor.Base >= 0x02000000 && entry.Actor.Base <= 0x023FFFFF - 0x469) {
+        const auto base = entry.Actor.Base;
+        out << "\"koopaWakeClock\":{\"delayRaw\":" << nds->ARM9Read16(base + 0x466)
+            << ",\"remainingRaw\":" << nds->ARM9Read16(base + 0x468) << "},";
+    }
+    // US overlay 10, Item::state 0x020D3E88. Phase zero still follows
+    // the assigned player when anchorMode is zero. The update after the
+    // countdown reaches zero registers the pickup and advances the phase.
+    if (nds && entry.ObjectID == 31 && entry.Actor.ItemBehaviorFunctionRaw == 0x020D3E88 &&
+        entry.Actor.ItemBehaviorStepRaw == 1 && entry.Actor.Base >= 0x02000000 &&
+        entry.Actor.Base <= 0x023FFFFF - 0x5A7) {
+        const auto base = entry.Actor.Base;
+        out << "\"coinDisplayClock\":{\"phase\":" << nds->ARM9Read16(base + 0x59E)
+            << ",\"remaining\":" << nds->ARM9Read16(base + 0x5A6)
+            << ",\"playerIndexRaw\":" << nds->ARM9Read32(base + 0x578)
+            << ",\"anchorModeRaw\":" << nds->ARM9Read32(base + 0x58C) << "},";
+    }
+    // US MvL overlay 20, dropped-star state 0x02131C54. The pickup
+    // registration countdown and the terrain-response phase run independently.
+    if (nds && entry.ObjectID == 0x22 && std::strcmp(category, "dropped_star_item") == 0 &&
+        entry.Actor.Base >= 0x02000000 && entry.Actor.Base <= 0x023FFFFF - 0x4ED) {
+        const auto base = entry.Actor.Base;
+        out << "\"dropState\":{\"pickupTimer\":" << nds->ARM9Read16(base + 0x4D8)
+            << ",\"terrainPhase\":" << nds->ARM9Read16(base + 0x4D4)
+            << ",\"riseGate\":" << nds->ARM9Read16(base + 0x4E6)
+            << ",\"step\":" << unsigned(nds->ARM9Read8(base + 0x4ED)) << "},";
+    }
+    if (entry.Actor.SpawnPipeColliderFound) {
+        out << "\"spawnPipeCollider\":{\"revision\":1,\"fixedPointShift\":12"
+            << ",\"left\":" << SignedU32(entry.Actor.SpawnPipeLeftRaw)
+            << ",\"top\":" << SignedU32(entry.Actor.SpawnPipeTopRaw)
+            << ",\"right\":" << SignedU32(entry.Actor.SpawnPipeRightRaw)
+            << ",\"bottom\":" << SignedU32(entry.Actor.SpawnPipeBottomRaw)
+            << ",\"registered\":" << entry.Actor.SpawnPipeRegisteredRaw
+            << ",\"height\":" << entry.Actor.SpawnPipeHeightRaw
+            << ",\"behavior\":" << entry.Actor.SpawnPipeBehaviorRaw
+            << ",\"timer\":" << entry.Actor.SpawnPipeTimerRaw
+            << ",\"step\":" << entry.Actor.SpawnPipeStepRaw << "},";
+    }
     WriteAIVec3Json(out, "pos", entry.Actor.PosX, entry.Actor.PosY, entry.Actor.PosZ);
     out << ",";
     WriteAIVec3Json(out, "vel", entry.Actor.VelX, entry.Actor.VelY, entry.Actor.VelZ);
@@ -3888,7 +3924,7 @@ void WriteAIObservationV2FireballEntityJson(std::ostream& out, int instanceID, c
         << ",\"flags\":0}";
 }
 
-void WriteAIObservationV2Record(std::ostream& out, int instanceID, melonDS::u32 frame, const GameStateSample& sample, const GameStateObjectScanCache& objectScanCache, int localPlayer, bool exactHitboxSchema)
+void WriteAIObservationV2Record(std::ostream& out, int instanceID, melonDS::u32 frame, const GameStateSample& sample, const GameStateObjectScanCache& objectScanCache, int localPlayer, bool exactHitboxSchema, melonDS::NDS* nds = nullptr)
 {
     // A checkpoint restore can run while a frame is being finalized. Build the
     // complete JSONL record before touching the file so it cannot leave a
@@ -3943,7 +3979,7 @@ void WriteAIObservationV2Record(std::ostream& out, int instanceID, melonDS::u32 
         if (!firstEntity)
             record << ",";
         firstEntity = false;
-        WriteAIObservationV2ObjectEntityJson(record, entry, sample);
+        WriteAIObservationV2ObjectEntityJson(record, entry, sample, nds);
         writtenObjects++;
     }
     for (int slot = 0; slot < kAIFireballSlotCount; slot++)
@@ -4299,7 +4335,7 @@ std::string BuildDecisionRecord(Context context, const Hooks &hooks, int instanc
   const GameStateObjectScanCache objects = BuildGameStateObjectScanCache(nds);
   std::ostringstream legacy;
   WriteAIObservationV2Record(legacy, instanceID, frame.RawFrame, sample,
-                             objects, context.LocalPlayer, true);
+                             objects, context.LocalPlayer, true, nds);
   std::string observation = legacy.str();
   if (!observation.empty() && observation.back() == '\n')
     observation.pop_back();
@@ -4328,14 +4364,80 @@ std::string BuildDecisionRecord(Context context, const Hooks &hooks, int instanc
     };
     const auto direction = value(sample.PlayerActor0Direction, sample.PlayerActor1Direction);
     const bool facingKnown = value(sample.PlayerActor0Found, sample.PlayerActor1Found) != 0 && direction <= 1;
+    ObjectScanSample contactActor;
+    contactActor.Found =
+        value(sample.PlayerActor0Found, sample.PlayerActor1Found);
+    contactActor.Base = value(sample.PlayerActor0Base, sample.PlayerActor1Base);
+    const auto contact = ReadPlayerContactRuntimeSample(nds, contactActor);
+    // US Game::getStarmanTimer (02020178) reads a signed halfword per
+    // player. Keep it distinct from the hit guard and inventory timers.
+    const auto starmanTimer = static_cast<std::int16_t>(nds->ARM9Read16(0x0208B350 + 2 * player));
     record << "{\"found\":" << value(sample.PlayerActor0Found, sample.PlayerActor1Found)
+           << ",\"starmanTimerRaw\":" << starmanTimer
            << ",\"inventoryPowerupRaw\":" << value(sample.Player0InventoryPowerup, sample.Player1InventoryPowerup)
            << ",\"powerupRaw\":" << value(sample.Player0Powerup, sample.Player1Powerup)
            << ",\"facing\":" << (facingKnown ? (direction == 0 ? "1" : "-1") : "null")
            << ",\"facingKnown\":" << (facingKnown ? "true" : "false")
            << ",\"directionRaw\":" << value(sample.PlayerActor0Direction, sample.PlayerActor1Direction)
-           << ",\"animationIDRaw\":" << value(sample.PlayerActor0AnimationID, sample.PlayerActor1AnimationID)
-           << ",\"visibleFlagRaw\":" << value(sample.PlayerActor0VisibleFlag, sample.PlayerActor1VisibleFlag)
+           << ",\"animationIDRaw\":" << value(sample.PlayerActor0AnimationID, sample.PlayerActor1AnimationID);
+    // US PlayerModel::bodyFrameController at Player+0x2C4+0x28.
+    // These are the words read by the game's FrameCtrl::finished/update.
+    const auto actorBase = value(sample.PlayerActor0Base, sample.PlayerActor1Base);
+    const auto behavior = value(sample.PlayerActor0BehaviorFunc, sample.PlayerActor1BehaviorFunc);
+    // The aerial landing handler checks Player+0x688. Sample it before a
+    // normal ground jump as well, so a forecast can distinguish carrying.
+    if ((behavior == 0x02115AAC || behavior == 0x02114978) &&
+        value(sample.PlayerActor0Found, sample.PlayerActor1Found) &&
+        actorBase >= 0x02000000 && actorBase <= 0x023FFFFF - 0x68B) {
+      record << ",\"movementAttachmentPresent\":" << (nds->ARM9Read32(actorBase + 0x688) != 0 ? "true" : "false");
+    }
+    const bool fireThrow = behavior == 0x02110DC0 &&
+        value(sample.PlayerActor0AnimationID, sample.PlayerActor1AnimationID) == 18;
+    // This knockback state's final phase waits for the same FrameCtrl to finish.
+    const bool knockback = behavior == 0x021103B8;
+    // The US aerial handler checks +688, +B50 and collision bit 12 on landing.
+    // Its phase 3 uses +B52 and the body animation to release horizontal motion.
+    const bool airLanding = behavior == 0x021135B8;
+    // US ground turn: +B50 counts eight stopped updates, +B52 remembers
+    // entry direction. Step four exits when its body animation finishes.
+    const bool groundSkid = behavior == 0x02114978 &&
+        value(sample.PlayerActor0BehaviorStep, sample.PlayerActor1BehaviorStep) >= 2;
+    // Mega growth keeps the previous movement handler. Even an ordinary
+    // standing player uses the body animation clock for this transition.
+    const bool giantGrowth = value(sample.PlayerActor0CurrentPowerup, sample.PlayerActor1CurrentPowerup) == 3 &&
+        value(sample.PlayerActor0PowerupPhase, sample.PlayerActor1PowerupPhase) == 4 &&
+        value(sample.PlayerActor0AnimationID, sample.PlayerActor1AnimationID) == 32;
+    if (value(sample.PlayerActor0Found, sample.PlayerActor1Found) &&
+        (behavior == 0x021106D8 || fireThrow || knockback || airLanding || groundSkid || giantGrowth) &&
+        actorBase >= 0x02000000 && actorBase <= 0x023FFFFF - 0x2F7) {
+      const char* clock = groundSkid ? "groundSkidClock" : airLanding ? "landingClock" : knockback ? "knockbackClock" :
+                          fireThrow ? "fireThrowClock" : behavior == 0x021106D8 ? "fireRecoilClock" : "giantGrowthClock";
+      record << ",\"" << clock << "\":"
+             << "{\"settings\":" << nds->ARM9Read32(actorBase + 0x2EC)
+             << ",\"position\":" << SignedU32(nds->ARM9Read32(actorBase + 0x2F0))
+             << ",\"speed\":" << SignedU32(nds->ARM9Read32(actorBase + 0x2F4));
+      if (groundSkid && actorBase <= 0x023FFFFF - 0xB53) {
+        record << ",\"stopTicks\":" << static_cast<std::int16_t>(nds->ARM9Read16(actorBase + 0xB50))
+               << ",\"entryDirectionRaw\":" << static_cast<std::int16_t>(nds->ARM9Read16(actorBase + 0xB52));
+      }
+      if (airLanding && actorBase <= 0x023FFFFF - 0xB53) {
+        record << ",\"attachmentPresent\":" << (nds->ARM9Read32(actorBase + 0x688) != 0 ? "true" : "false")
+               << ",\"behaviorWork0\":" << static_cast<std::int16_t>(nds->ARM9Read16(actorBase + 0xB50))
+               << ",\"behaviorWork1\":" << static_cast<std::int16_t>(nds->ARM9Read16(actorBase + 0xB52));
+      }
+      if (fireThrow && actorBase <= 0x023FFFFF - 0xB51) {
+        // US firing behavior at 0x02110E90 reads this model node. The
+        // spawn call subtracts 0x4000 from its Y and can wrap its X.
+        const std::uint32_t releaseDir = (nds->ARM9Read32(actorBase + 0x780) & 0x200000)
+                                   ? nds->ARM9Read8(actorBase + 0x2BD)
+                                   : (nds->ARM9Read16(actorBase + 0xB50) & 0xFF);
+        record << ",\"releaseNodeX\":" << SignedU32(nds->ARM9Read32(actorBase + 0x4E4))
+               << ",\"releaseNodeY\":" << SignedU32(nds->ARM9Read32(actorBase + 0x4E8))
+               << ",\"releaseDirectionRaw\":" << releaseDir;
+      }
+      record << '}';
+    }
+    record << ",\"visibleFlagRaw\":" << value(sample.PlayerActor0VisibleFlag, sample.PlayerActor1VisibleFlag)
            << ",\"characterIDRaw\":" << value(sample.PlayerActor0CharacterIDBase, sample.PlayerActor1CharacterIDBase)
            << ",\"controlStateRaw\":" << value(sample.PlayerActor0ControlState, sample.PlayerActor1ControlState)
            << ",\"actionFlagRaw\":" << value(sample.PlayerActor0ActionFlag, sample.PlayerActor1ActionFlag)
@@ -4364,8 +4466,34 @@ std::string BuildDecisionRecord(Context context, const Hooks &hooks, int instanc
            << ",\"currentPowerupRaw\":" << value(sample.PlayerActor0CurrentPowerup, sample.PlayerActor1CurrentPowerup)
            << ",\"previousPowerupRaw\":" << value(sample.PlayerActor0PreviousPowerup, sample.PlayerActor1PreviousPowerup)
            << ",\"lives\":" << value(sample.Player0Lives, sample.Player1Lives)
-           << ",\"deaths\":" << value(sample.Player0Deaths, sample.Player1Deaths)
-           << '}';
+           << ",\"deaths\":" << value(sample.Player0Deaths, sample.Player1Deaths);
+    record << ",\"contactState\":{\"revision\":1,\"found\":"
+        << (contact.Found ? "true" : "false")
+        << ",\"fixedPointShift\":12,\"jumpDurationRaw\":";
+    const auto contactValue = [&record, &contact](auto raw) {
+      if (contact.Found)
+        record << raw;
+      else
+        record << "null";
+    };
+    contactValue(contact.JumpDurationRaw);
+    record << ",\"groundLossTimerRaw\":";
+    contactValue(contact.GroundLossTimerRaw);
+    record << ",\"wallSlideLeftTimerRaw\":";
+    if (contact.WallSlideTimersFound) record << unsigned(contact.WallSlideLeftTimerRaw);
+    else record << "null";
+    record << ",\"wallSlideRightTimerRaw\":";
+    if (contact.WallSlideTimersFound) record << unsigned(contact.WallSlideRightTimerRaw);
+    else record << "null";
+    record << ",\"activeCenterOffsetXRaw\":";
+    contactValue(contact.ActiveCenterOffsetXRaw);
+    record << ",\"activeCenterOffsetYRaw\":";
+    contactValue(contact.ActiveCenterOffsetYRaw);
+    record << ",\"colliderRotationRaw\":";
+    contactValue(contact.ColliderRotationRaw);
+    record << ",\"targetHorizontalVelocityRaw\":";
+    contactValue(contact.TargetHorizontalVelocityRaw);
+    record << "}}";
   }
   record << "],\"observation\":" << observation << "}\n";
   return record.str();

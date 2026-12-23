@@ -1,7 +1,7 @@
 # Bigstar CPU対戦ランタイム
 
 GUIの対戦相手はクリボー (`beginner`)、ノコノコ (`combat_v2`)、カロン
-(`development`) の3種類。草原専用、マリオを人間・ルイージをCPUが操作する。
+(`development`)、クッパJr. (`bowser_jr`) の4種類。草原専用、マリオを人間・ルイージをCPUが操作する。
 名前は難度の目安であり、人間相手の段位や勝率を表すものではない。
 
 ## ビルド
@@ -10,19 +10,32 @@ Windows x64とRustのMSVCツールチェーンが必要。CIはRust 1.98.0を使
 配布用のビルド・実行ともにPython、PyInstaller、探索用DLLは不要。
 
 ```powershell
-./tools/rule-cpu/build.ps1
 cmake --build build/release-windows-x86_64 --config Release
 cd tools/bigstar
-corepack pnpm build:local:insiders
+corepack pnpm build:distribution:public
 ```
 
 `build/rule-cpu/bigstar-rule-cpu.exe` はRust製の単独実行ファイル。
-地形をコンパイル時に埋め込み、3種類の制御・移動予測・アイテム探索を実行する。
+地形をコンパイル時に埋め込み、4種類の制御・移動予測・アイテム探索を実行する。
+通常のローカルビルドでは `sync:sidecars` で `tools/rule-cpu/build.ps1` を実行する。
+CIでは同じスクリプトで事前にビルドしたものを使う。CPUだけを更新するときもこのスクリプトを使える。
 GUIのsidecar同期とインストーラーは従来と同じファイル名を使用する。
 起動前の `--check` は全プロフィールと地形を初期化する。未知のプロフィールや
 未対応のロールバック入力はエラーにし、Pythonへフォールバックしない。
 
-## 移植範囲
+## クッパJr.
+
+研究ブランチで12月22日の手動戦に使った `stride22` を `src/junior/` に固定した。
+壁キック、踏切の調整、射撃、落ち星の争奪、取得後の離脱などを含む。
+配布用の選択名は `bowser_jr`。強さは7/10。研究用の別候補や再生用の入力上書きは含めない。
+カロンは従来の `development` のまま。地形の探索と移動予測のうち挙動が異なる部分は分けている。
+
+判断は6フレームごと。クッパJr.は直近の入力と2フレームの遅延を考慮し、
+次の判断までに1回だけボタンを切り替えられる。毎フレーム `Worker::step` を通すこと。
+試合の切り替えやプレイヤーが観測できない間は、予約した入力を破棄する。
+同じリビジョンのmelonDSを使うこと。無敵、落ち星、土管、甲羅などの観測に依存する。
+
+## 初期3種類の移植範囲
 
 Rust移植の比較元は `codex/rule-ai-basics-20261001` の採用済みPython版。
 `bddac846` に参照実装と回帰検証を保護した。カロンの制御本体のLF改行でのSHA256は
@@ -67,7 +80,7 @@ Rustの `--research --player 0|1 --profile development --period 60` は
 READYの後、JSON行の `op: act`（decision、frame、previousHeld）を受け取り、
 held、trace、decisionNanosを返す。`op: reset` は制御状態を初期化する。
 研究側で操作周期を管理するので、この入口では6フレームの間引きを重ねない。
-通常のGUI入口は従来どおり6フレーム周期で判断し、その間は入力を維持する。
+初期3種類のGUI入口は従来どおり6フレーム周期で判断し、その間は入力を維持する。
 
 既存の研究ハーネスを使う場合は `run_research_match.py` に `--harness-root <研究環境>`、
 `--output <未作成の出力先> --exe <検証用melonDS> --frames 1200 --maps 45` を渡す。
@@ -110,6 +123,9 @@ CPUへ渡った全フレームの観測、直前入力、選択入力、最後�
 - 実機: `solo_test::tests::real_cpu_profiles_and_peer_cleanup` を必要なROM・worker・ログ先の
   `BIGSTAR_SOLO_TEST_*` / `BIGSTAR_CPU_WORKER` 環境変数付きで実行する。
   任意の初期化済みセーブではなく、GUIで準備したhost/client ROMと対応するsavを使う。
+- 2026-12-23: 4種類を各40秒検証。クッパJr.は12月22日の手動2試合の観測で
+  16,955＋8,484フレームの操作が一致。既存3種類も同じ観測各25,439フレームで旧版と一致。
+  `tests/worker.rs` で1フレーム後の再押下と再開時の予約破棄を検査する。
 - 2026-09-29: 同梱カロンへ以前の手動対戦9598フレームを順に入力し、操作差0件。
   3種類を各40秒、GUIと同じ起動処理で実行し、CPU準備・操作・片側終了時の両側停止を確認。
   これは移植・起動経路の検証であり、強さの追加評価ではない。

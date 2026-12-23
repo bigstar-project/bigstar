@@ -33,6 +33,39 @@ bool EndsWith(const std::string &value, const std::string &suffix) {
              0;
 }
 
+void TestDroppedStarKindIsIndependentOfLaunchSettings() {
+  using NsmbMvlNetplay::AIObservation::IsVsDroppedStarActorSettings;
+  for (auto settings : {0x1002u, 0x1112u, 0x2102u, 0x3102u, 0x3002u,
+                        0x80003002u, 3u, 0x80000003u})
+    CHECK(IsVsDroppedStarActorSettings(settings));
+  for (auto settings : {0u, 1u, 0x3001u, 0x80000001u, 4u})
+    CHECK(!IsVsDroppedStarActorSettings(settings));
+}
+
+void TestStarmanStateIsIndependentOfReserveAndForm() {
+  using namespace NsmbMvlNetplay;
+  GameStateModel::GameStateSample sample{};
+  // Recorded small Mario with a reserve flower, raw frame 8307: no Starman.
+  sample.Player0InventoryPowerup = 2;
+  sample.PlayerActor0PhysicsFlag = 130;
+  CHECK(!AIObservation::PlayerHasStarmanState(sample, 0));
+  CHECK(!AIObservation::PlayerHasStarmanState(sample, 1));
+  for (melonDS::u32 reserve : {0u, 1u, 2u, 6u}) {
+    for (melonDS::u32 form : {0u, 1u, 2u}) {
+      sample.Player0InventoryPowerup = reserve;
+      sample.PlayerActor0PowerupState = form;
+      sample.PlayerActor0PhysicsFlag = 130 | 0x20;
+      CHECK(AIObservation::PlayerHasStarmanState(sample, 0));
+      CHECK(!AIObservation::PlayerHasStarmanState(sample, 1));
+      sample.PlayerActor0PhysicsFlag = 130;
+      sample.PlayerActor1PhysicsFlag = 2 | 0x20;
+      CHECK(!AIObservation::PlayerHasStarmanState(sample, 0));
+      CHECK(AIObservation::PlayerHasStarmanState(sample, 1));
+      sample.PlayerActor1PhysicsFlag = 2;
+    }
+  }
+}
+
 void TestEveryWireWordRoundTrips() {
   using namespace NsmbMvlNetplay;
   WireProtocol::WireGameState original{};
@@ -415,6 +448,8 @@ void TestAIObservationRuntime() {
 } // namespace
 
 int main() {
+  TestDroppedStarKindIsIndependentOfLaunchSettings();
+  TestStarmanStateIsIndependentOfReserveAndForm();
   TestEveryWireWordRoundTrips();
   TestMalformedHeadersAreRejected();
   TestGameStateHashes();

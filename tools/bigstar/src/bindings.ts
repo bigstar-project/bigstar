@@ -100,7 +100,7 @@ export type CpuMatchRules = {
 	lives: Lives,
 };
 
-export type CpuOpponent = "beginner" | "combat_v2" | "development";
+export type CpuOpponent = "beginner" | "combat_v2" | "development" | "bowser_jr";
 
 export type Defaults = {
 	signal_url: string,

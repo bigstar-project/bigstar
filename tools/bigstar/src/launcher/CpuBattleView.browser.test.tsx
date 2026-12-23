@@ -45,6 +45,8 @@ test.each([
   ['クリボー', 'beginner', defaultRules],
   ['ノコノコ', 'combat_v2', defaultRules],
   ['カロン', 'development', defaultRules],
+  ['クッパJr.', 'bowser_jr', defaultRules],
+  ['クッパJr.', 'bowser_jr', { wins: 2, big_stars: 3, lives: '5' }],
   ['カロン', 'development', { wins: 2, big_stars: 3, lives: '5' }],
 ] as const)('%sを選択して対戦を開始・停止する', async (label, profile, rules) => {
   vi.mocked(commands.getSoloTestStatus).mockResolvedValue({
@@ -128,7 +130,7 @@ test.each([
   client.clear();
 });
 
-test('強さを 10 段階の数字で示す', async () => {
+test('狭い画面でも4体を横一列に並べて強さを10段階で示す', async () => {
   vi.mocked(commands.getSoloTestStatus).mockResolvedValue({
     status: 'ok',
     data: idle,
@@ -136,19 +138,33 @@ test('強さを 10 段階の数字で示す', async () => {
   const client = new QueryClient();
   const screen = await render(
     <QueryClientProvider client={client}>
-      <TestView />
+      <div style={{ width: 620 }}>
+        <TestView />
+      </div>
     </QueryClientProvider>,
   );
   await expect.element(screen.getByText('強さは10段階')).toBeInTheDocument();
+  const group = screen.getByRole('radiogroup', { name: '対戦相手' }).element();
+  expect(group.scrollWidth).toBeLessThanOrEqual(group.clientWidth);
+  const rows = new Set<number>();
   for (const [label, strength] of [
     ['クリボー', 1],
     ['ノコノコ', 2],
     ['カロン', 3],
+    ['クッパJr.', 7],
   ] as const) {
     await expect
       .element(screen.getByRole('radio', { name: label }))
       .toHaveAccessibleName(`${label} 強さ ${strength}`);
+    const card = screen
+      .getByText(label, { exact: true })
+      .element()
+      .closest('label');
+    if (!card) throw new Error(`${label}のカードがありません`);
+    rows.add(card.getBoundingClientRect().top);
+    expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
   }
+  expect(rows.size).toBe(1);
   client.clear();
 });
 

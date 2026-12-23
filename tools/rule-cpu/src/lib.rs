@@ -2,6 +2,7 @@ pub mod actors;
 pub mod development;
 pub mod development_base;
 pub mod frozen;
+mod junior;
 pub mod navigation;
 pub mod observation;
 pub mod opening;

@@ -49,6 +49,14 @@ constexpr melonDS::u32 kStageLayoutCameraWrapAddOffset = 0xA8E8;
 constexpr melonDS::u32 kPlayerStageActorCollisionMgrOffset = 0x1D0;
 constexpr melonDS::u32 kPlayerHitboxCenterOffsetX = 0x960;
 constexpr melonDS::u32 kPlayerHitboxCenterOffsetY = 0x964;
+constexpr melonDS::u32 kPlayerActiveCenterOffsetX = 0x134;
+constexpr melonDS::u32 kPlayerActiveCenterOffsetY = 0x138;
+constexpr melonDS::u32 kPlayerColliderRotationOffset = 0xB7A;
+constexpr melonDS::u32 kPlayerJumpDurationOffset = 0xB82;
+constexpr melonDS::u32 kPlayerGroundLossTimerOffset = 0x9B8;
+constexpr melonDS::u32 kPlayerWallSlideLeftTimerOffset = 0xBBB;
+constexpr melonDS::u32 kPlayerWallSlideRightTimerOffset = 0xBBC;
+constexpr melonDS::u32 kPlayerTargetHorizontalVelocityOffset = 0xB4;
 constexpr melonDS::u32 kStageActorHitboxHalfWidthOffset = 0x13C;
 constexpr melonDS::u32 kStageActorHitboxHalfHeightOffset = 0x140;
 constexpr melonDS::u32 kCollisionMgrBottomSensorPtrOffset = 0x08;
@@ -1113,6 +1121,22 @@ void AddGameStateProcessObject(melonDS::NDS *nds,
   entry.Actor.StateType = stateType;
   entry.Actor.Flags = flags;
   ReadObjectTransform(nds, entry.Offset, entry.Actor);
+  if (entry.ObjectID == kMvlObject267ID && entry.VTable == 0x021291D0 &&
+      IsValidMainRAMRange(nds, base, 0x398)) {
+    // ov10 onCreate 0x021211E0 installs Collider::initEx(-16, height,
+    // 15, 0). updatePosition writes these absolute Q12 boundaries.
+    // Keep the growth/state/timer raw: a visible pipe may expire shortly.
+    entry.Actor.SpawnPipeLeftRaw = nds->ARM9Read32(base + 0x148);
+    entry.Actor.SpawnPipeTopRaw = nds->ARM9Read32(base + 0x14C);
+    entry.Actor.SpawnPipeRightRaw = nds->ARM9Read32(base + 0x154);
+    entry.Actor.SpawnPipeBottomRaw = nds->ARM9Read32(base + 0x158);
+    entry.Actor.SpawnPipeRegisteredRaw = nds->ARM9Read8(base + 0x188);
+    entry.Actor.SpawnPipeHeightRaw = nds->ARM9Read32(base + 0x390);
+    entry.Actor.SpawnPipeBehaviorRaw = nds->ARM9Read32(base + 0x378);
+    entry.Actor.SpawnPipeTimerRaw = nds->ARM9Read32(base + 0x38C);
+    entry.Actor.SpawnPipeStepRaw = nds->ARM9Read8(base + 0x394);
+    entry.Actor.SpawnPipeColliderFound = 1;
+  }
   if ((entry.ObjectID == 83 || entry.ObjectID == 94) &&
       IsValidMainRAMRange(nds, base, 0x344)) {
     melonDS::u32 updateState = 0;
@@ -1981,6 +2005,44 @@ PlayerHitboxSample ReadPlayerHitboxSample(melonDS::NDS *nds,
       nds->ARM9Read32(actor.Base + kStageActorHitboxHalfWidthOffset);
   sample.HalfHeight =
       nds->ARM9Read32(actor.Base + kStageActorHitboxHalfHeightOffset);
+  return sample;
+}
+
+PlayerContactRuntimeSample
+ReadPlayerContactRuntimeSample(melonDS::NDS *nds,
+                               const ObjectScanSample &actor) {
+  PlayerContactRuntimeSample sample;
+  // Check the whole actor span before adding offsets, including overflow and
+  // truncated RAM. Read only MainRAM: no ARM9 bus reads or game-state writes.
+  if (!actor.Found ||
+      !IsValidMainRAMRange(nds, actor.Base,
+                           kPlayerJumpDurationOffset + sizeof(std::int16_t)))
+    return sample;
+  const auto *base = nds->MainRAM + (actor.Base - kMainRAMBase);
+  melonDS::u16 objectID = 0;
+  std::memcpy(&objectID, base + 0x0C, sizeof(objectID));
+  if (objectID != kPlayerObjectID)
+    return sample;
+
+  std::memcpy(&sample.JumpDurationRaw, base + kPlayerJumpDurationOffset,
+              sizeof(sample.JumpDurationRaw));
+  std::memcpy(&sample.GroundLossTimerRaw, base + kPlayerGroundLossTimerOffset,
+              sizeof(sample.GroundLossTimerRaw));
+  if (IsValidMainRAMRange(nds, actor.Base, kPlayerWallSlideRightTimerOffset + 1)) {
+    sample.WallSlideLeftTimerRaw = base[kPlayerWallSlideLeftTimerOffset];
+    sample.WallSlideRightTimerRaw = base[kPlayerWallSlideRightTimerOffset];
+    sample.WallSlideTimersFound = true;
+  }
+  std::memcpy(&sample.ActiveCenterOffsetXRaw, base + kPlayerActiveCenterOffsetX,
+              sizeof(sample.ActiveCenterOffsetXRaw));
+  std::memcpy(&sample.ActiveCenterOffsetYRaw, base + kPlayerActiveCenterOffsetY,
+              sizeof(sample.ActiveCenterOffsetYRaw));
+  std::memcpy(&sample.ColliderRotationRaw, base + kPlayerColliderRotationOffset,
+              sizeof(sample.ColliderRotationRaw));
+  std::memcpy(&sample.TargetHorizontalVelocityRaw,
+              base + kPlayerTargetHorizontalVelocityOffset,
+              sizeof(sample.TargetHorizontalVelocityRaw));
+  sample.Found = true;
   return sample;
 }
 

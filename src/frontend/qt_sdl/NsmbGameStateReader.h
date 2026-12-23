@@ -3,6 +3,7 @@
 
 #include "NsmbGameState.h"
 
+#include <cstdint>
 #include <vector>
 
 namespace melonDS {
@@ -58,6 +59,17 @@ struct ObjectScanSample {
   melonDS::u32 KoopaShellModeRaw = 0;
   melonDS::u32 KoopaDirectionRaw = 0;
   melonDS::u32 KoopaCollisionRaw = 0;
+  // US ID267's solid Collider at +0x120 (not its rendered pipe bounds).
+  melonDS::u32 SpawnPipeColliderFound = 0;
+  melonDS::u32 SpawnPipeLeftRaw = 0;
+  melonDS::u32 SpawnPipeTopRaw = 0;
+  melonDS::u32 SpawnPipeRightRaw = 0;
+  melonDS::u32 SpawnPipeBottomRaw = 0;
+  melonDS::u32 SpawnPipeRegisteredRaw = 0;
+  melonDS::u32 SpawnPipeHeightRaw = 0;
+  melonDS::u32 SpawnPipeBehaviorRaw = 0;
+  melonDS::u32 SpawnPipeTimerRaw = 0;
+  melonDS::u32 SpawnPipeStepRaw = 0;
   melonDS::u32 PosX = 0;
   melonDS::u32 PosY = 0;
   melonDS::u32 PosZ = 0;
@@ -83,6 +95,20 @@ struct ObjectScanSample {
 struct PlayerActorScanSample {
   ObjectScanSample Actor0;
   ObjectScanSample Actor1;
+};
+
+// Observation-only US-ROM fields. Found=false means unavailable, not zero.
+// These are current RAM values, not predictions of a future contact response.
+struct PlayerContactRuntimeSample {
+  bool Found = false;
+  std::int16_t JumpDurationRaw = 0;
+  std::int32_t GroundLossTimerRaw = 0; // Frames, not Q12.
+  bool WallSlideTimersFound = false;
+  std::uint8_t WallSlideLeftTimerRaw = 0, WallSlideRightTimerRaw = 0;
+  std::int32_t ActiveCenterOffsetXRaw = 0; // Signed Q12, actor-relative.
+  std::int32_t ActiveCenterOffsetYRaw = 0; // Signed Q12, actor-relative.
+  std::uint16_t ColliderRotationRaw = 0;   // Distinct from turnAngle at +0xA2.
+  std::int32_t TargetHorizontalVelocityRaw = 0; // Signed Q12; not actual vx.
 };
 
 struct ObjectPairScanSample {
@@ -211,6 +237,9 @@ GameStateModel::PlayerCollisionMgrSample
 ReadPlayerCollisionMgrSample(melonDS::NDS *nds, const ObjectScanSample &actor);
 GameStateModel::PlayerHitboxSample
 ReadPlayerHitboxSample(melonDS::NDS *nds, const ObjectScanSample &actor);
+PlayerContactRuntimeSample
+ReadPlayerContactRuntimeSample(melonDS::NDS *nds,
+                               const ObjectScanSample &actor);
 GameStateModel::AIPlayerTileProbeSample
 ReadAIPlayerTileProbeSample(melonDS::NDS *nds, const ObjectScanSample &actor);
 

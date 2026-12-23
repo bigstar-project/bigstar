@@ -38,6 +38,7 @@ pub(crate) enum CpuOpponent {
     Beginner,
     CombatV2,
     Development,
+    BowserJr,
 }
 
 impl CpuOpponent {
@@ -46,6 +47,7 @@ impl CpuOpponent {
             Self::Beginner => "beginner",
             Self::CombatV2 => "combat_v2",
             Self::Development => "development",
+            Self::BowserJr => "bowser_jr",
         }
     }
 }
@@ -643,7 +645,9 @@ mod tests {
             CpuOpponent::Beginner,
             CpuOpponent::CombatV2,
             CpuOpponent::Development,
+            CpuOpponent::BowserJr,
         ] {
+            assert_eq!(serde_json::to_value(profile).unwrap(), profile.profile());
             let request = cpu_request(profile, CpuMatchRules::default());
             request.validate().unwrap();
             assert_eq!(request.settings().course_stages, vec![0; 5]);
@@ -668,6 +672,7 @@ mod tests {
             CpuOpponent::Beginner,
             CpuOpponent::CombatV2,
             CpuOpponent::Development,
+            CpuOpponent::BowserJr,
         ] {
             let log_dir = root.join(profile.profile());
             fs::create_dir_all(&log_dir).unwrap();

@@ -20,6 +20,7 @@ export const cpuOpponents = [
   { value: 'beginner', label: 'クリボー', strength: 1 },
   { value: 'combat_v2', label: 'ノコノコ', strength: 2 },
   { value: 'development', label: 'カロン', strength: 3 },
+  { value: 'bowser_jr', label: 'クッパJr.', strength: 7 },
 ] satisfies {
   value: CpuOpponent;
   label: string;
@@ -136,7 +137,7 @@ export function CpuBattleView({
           card
           className={css({
             gap: '3',
-            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+            gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
           })}
           colorPalette="gray"
           disabled={locked}
@@ -291,6 +292,7 @@ function OpponentCard({
               color: 'fg.muted',
               fontVariantNumeric: 'tabular-nums',
               textStyle: 'sm',
+              whiteSpace: 'nowrap',
             })}
           >
             強さ {strength}
@@ -310,7 +312,10 @@ function StrengthPips({
   strength: number;
 }) {
   return (
-    <span aria-hidden="true" className={css({ display: 'flex', gap: '0.5' })}>
+    <span
+      aria-hidden="true"
+      className={css({ display: 'flex', flex: '1', gap: '0.5', minW: '0' })}
+    >
       {Array.from({ length: maxStrength }, (_, index) => index + 1).map(
         (step) => (
           <span
@@ -320,7 +325,7 @@ function StrengthPips({
                 step > strength ? 'gray.4' : selected ? 'fg.default' : 'gray.9',
               borderRadius: 'xs',
               h: '1.5',
-              w: '2.5',
+              flex: '1',
             })}
           />
         ),
